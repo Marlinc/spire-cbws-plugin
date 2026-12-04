@@ -37,11 +37,17 @@ builds:
       - arm64
 
 archives:
-  - formats: [tar.gz]
+  - id: archive
+    formats: [tar.gz]
     name_template: "{{ .ProjectName }}_v{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
       - README.md
+  # The bare binaries, so a SPIRE host can download a plugin straight to its
+  # plugin_cmd path. Their lines in SHA256SUMS are the plugin_checksum values.
+  - id: binary
+    formats: [binary]
+    name_template: "{{ .Binary }}_v{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
   name_template: "{{ .ProjectName }}_v{{ .Version }}_SHA256SUMS"

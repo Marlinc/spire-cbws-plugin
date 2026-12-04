@@ -69,6 +69,36 @@ to the Compute service agent of the project in the claims.
 | `cbws_mit:sa:<uuid>` | The `sub` of the token: the service account ID. |
 | `cbws_mit:sa-email:<email>` | Only when the token has an `email` claim. |
 
+## Install
+
+Each [release](https://github.com/Marlinc/spire-cbws-plugin/releases) has the
+bare binaries for Linux `amd64` and `arm64`, a `tar.gz` archive with both
+binaries for each architecture, and a `SHA256SUMS` file.
+
+Download the binary that you need. This example installs the agent plugin:
+
+```sh
+VERSION=v0.1.0
+ARCH=amd64
+BASE=https://github.com/Marlinc/spire-cbws-plugin/releases/download/$VERSION
+FILE=spire-cbws-plugin-agent_${VERSION}_linux_$ARCH
+
+curl -fsSLO "$BASE/$FILE"
+curl -fsSLO "$BASE/spire-cbws-plugin_${VERSION}_SHA256SUMS"
+sha256sum --check --ignore-missing "spire-cbws-plugin_${VERSION}_SHA256SUMS"
+install -m 0755 "$FILE" /opt/spire/plugins/spire-cbws-plugin-agent
+```
+
+The hash of the binary in `SHA256SUMS` is the value for `plugin_checksum` in
+the SPIRE configuration:
+
+```sh
+grep " $FILE\$" "spire-cbws-plugin_${VERSION}_SHA256SUMS" | cut -d' ' -f1
+```
+
+For the server plugin, use `spire-cbws-plugin-server` in place of
+`spire-cbws-plugin-agent`.
+
 ## Build
 
 ```sh
