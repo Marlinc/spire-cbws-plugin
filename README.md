@@ -9,21 +9,22 @@ machine identity token from the metadata server, and the server verifies the
 token and makes the agent ID from its claims.
 
 The plugins are external SPIRE plugins, built on
-[spire-plugin-sdk](https://github.com/spiffe/spire-plugin-sdk).
+[spire-plugin-sdk](https://github.com/spiffe/spire-plugin-sdk). They get and
+validate tokens with the [CBWS SDK for Go](https://github.com/cbws/go-sdk).
 
 ## How it works
 
-1. The agent plugin gets an ID token from the metadata server:
+1. The agent plugin gets a full ID token from the metadata server, with the
+   SDK's `metadata.IDTokenSource`. The request is
    `http://169.254.169.254/cbws/core/identity?audience=spire-cbws-node-attestor&format=full&include_email=true`.
    With `format=full`, the token has machine claims below `cbws.claims`.
-2. The server plugin verifies the token:
-   * The RS256 signature, with the keys at `https://accounts.cbws.cloud/.well-known/jwks.json`.
+2. The server plugin validates the token with the SDK's `idtoken.Validator`:
+   * The RS256 signature, with the issuer's keys from its OIDC discovery
+     document. The keys must be on the issuer's origin.
    * `iss` is `https://accounts.cbws.cloud/`.
    * `aud` contains the configured audience.
-   * The token has `exp` and is not expired, with 1 minute of clock leeway.
+   * The token has `exp` and is not expired, with 30 seconds of clock leeway.
    * `cbws.service` is `compute.cbws.cloud`.
-   * `cbws.impersonation.caller.email` is the Compute service agent of the
-     machine's project, `service-<project>@compute.agent.cbws.cloud`.
    * `cbws.claims.machine` is a machine in `cbws.claims.project`.
    * The project is in `project_allow_list`.
 3. The server refuses an agent ID that is already attested (trust on first
@@ -48,22 +49,19 @@ The plain ID token identifies the service account, not the machine. Every
 principal that can act as the service account can get one. This attestor
 trusts the machine claims only because of the `cbws.service` check.
 
-Only CBWS platform services can add `cbws.claims` to a token. The platform
-sets `cbws.service` to the service that minted the token, and the minting
-service cannot change it. A token with `cbws.service` set to
+Only CBWS platform services can add `cbws.claims` to a token. IAM sets
+`cbws.service` from the identity of the service that minted the token, and the
+minting service cannot change it. A token with `cbws.service` set to
 `compute.cbws.cloud` was therefore minted by the compute platform for the
 machine in its claims. A token that another service minted has a different
 `cbws.service` value, and the attestor rejects it.
-
-The `cbws.impersonation.caller` check is defense in depth. It binds the token
-to the Compute service agent of the project in the claims.
 
 ## Selectors
 
 | Selector | Example |
 | --- | --- |
 | `cbws_mit:project:<name>` | `cbws_mit:project:my-project` |
-| `cbws_mit:zone:<zone>` | `cbws_mit:zone:nl-ein-2` |
+| `cbws_mit:zone:<zone>` | `cbws_mit:zone:nl-ein-2`. Only when compute knows the zone. |
 | `cbws_mit:machine-name:<name>` | `cbws_mit:machine-name:web-1` |
 | `cbws_mit:machine-id:<uuid>` | `cbws_mit:machine-id:57727f16-...` |
 | `cbws_mit:sa:<uuid>` | The `sub` of the token: the service account ID. |
@@ -126,9 +124,7 @@ NodeAttestor "cbws_mit" {
 | `project_allow_list` | Required | The projects whose machines can attest, as `my-project` or `projects/my-project`. |
 | `agent_path_template` | `/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineID }}` | A Go text/template for the agent ID path below `/spire/agent`. Fields: `PluginName`, `ProjectName`, `MachineName`, `MachineID`, `Zone`, `ServiceAccount`. |
 | `audience` | `spire-cbws-node-attestor` | The `aud` claim to require. It must be the same as on the agent. |
-| `issuer` | `https://accounts.cbws.cloud/` | The `iss` claim to require. |
-| `jwks_url` | `https://accounts.cbws.cloud/.well-known/jwks.json` | The token signing keys. Must use HTTPS. |
-
+| `issuer` | `https://accounts.cbws.cloud/` | The `iss` claim to require. The signing keys come from its OIDC discovery document. Must use HTTPS. |
 ### Agent
 
 ```hcl
@@ -141,8 +137,9 @@ NodeAttestor "cbws_mit" {
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `metadata_url` | `http://169.254.169.254` | The base URL of the metadata server. |
 | `audience` | `spire-cbws-node-attestor` | The `aud` claim to request. It must be the same as on the server. |
+
+The agent always uses the metadata server at `169.254.169.254`.
 
 Use one audience for each SPIRE deployment, so a token for one server cannot
 be used on another.

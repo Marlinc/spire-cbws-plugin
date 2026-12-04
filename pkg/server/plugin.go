@@ -1,18 +1,19 @@
 // Package server implements the server side of the cbws_mit node attestor. It
-// verifies a machine ID token from the CBWS metadata server and derives the
-// agent ID and selectors from its machine claims.
+// validates a machine identity token from the CBWS metadata server with the
+// CBWS SDK, and derives the agent ID and selectors from its machine claims.
 package server
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/hcl"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -20,20 +21,17 @@ import (
 	agentstorev1 "github.com/spiffe/spire-plugin-sdk/proto/spire/hostservice/server/agentstore/v1"
 	nodeattestorv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/plugin/server/nodeattestor/v1"
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
+	"go.cbws.cloud/sdk/idtoken"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/marlinc/spire-cbws-plugin/pkg/common"
 )
 
-const (
-	defaultJWKSURL = "https://accounts.cbws.cloud/.well-known/jwks.json"
-	clockLeeway    = time.Minute
-)
-
-// CBWS signs ID tokens with RS256 only, as its discovery document states in
-// id_token_signing_alg_values_supported.
-var allowedAlgorithms = []jose.SignatureAlgorithm{jose.RS256}
+// computeService is the only service trusted to attest machine claims. It is
+// named here rather than taken from the SDK's default list, so the set of
+// trusted attesters changes only with this plugin.
+const computeService = "compute.cbws.cloud"
 
 var (
 	_ pluginsdk.NeedsLogger       = (*Plugin)(nil)
@@ -50,15 +48,14 @@ type Config struct {
 	AgentPathTemplate string `hcl:"agent_path_template"`
 	// Audience is the aud claim to require. It must match the agent.
 	Audience string `hcl:"audience"`
-	// Issuer is the iss claim to require.
+	// Issuer is the iss claim to require. Its signing keys are found through
+	// its OIDC discovery document.
 	Issuer string `hcl:"issuer"`
-	// JWKSURL is where the token signing keys are published.
-	JWKSURL string `hcl:"jwks_url"`
 
 	trustDomain spiffeid.TrustDomain
 	projects    []string
 	pathTmpl    *common.AgentPathTemplate
-	jwks        *jwksSource
+	validator   *idtoken.Validator
 }
 
 // Plugin is the server node attestor.
@@ -72,14 +69,12 @@ type Plugin struct {
 	store  agentstorev1.AgentStoreServiceClient
 
 	httpClient *http.Client
-	now        func() time.Time
 }
 
 // New returns an unconfigured server plugin.
 func New() *Plugin {
 	return &Plugin{
 		httpClient: &http.Client{Timeout: 30 * time.Second},
-		now:        time.Now,
 		logger:     hclog.NewNullLogger(),
 	}
 }
@@ -99,7 +94,7 @@ func (p *Plugin) BrokerHostServices(broker pluginsdk.ServiceBroker) error {
 	return nil
 }
 
-// Attest verifies the token in the attestation payload and returns the agent
+// Attest validates the token in the attestation payload and returns the agent
 // ID and selectors.
 func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 	config, err := p.getConfig()
@@ -116,17 +111,16 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 		return status.Error(codes.InvalidArgument, "missing attestation payload")
 	}
 
-	token, err := p.verifyToken(stream.Context(), config, string(payload))
+	machine, err := p.validate(stream.Context(), config, string(payload))
 	if err != nil {
 		return err
 	}
 
-	claims := token.CBWS.Claims
-	if !slices.Contains(config.projects, claims.ProjectName()) {
-		return status.Errorf(codes.PermissionDenied, "identity token project %q is not in the allow list", claims.ProjectName())
+	if !slices.Contains(config.projects, machine.ProjectName) {
+		return status.Errorf(codes.PermissionDenied, "identity token project %q is not in the allow list", machine.ProjectName)
 	}
 
-	id, err := common.MakeAgentID(config.trustDomain, config.pathTmpl, token)
+	id, err := common.MakeAgentID(config.trustDomain, config.pathTmpl, machine)
 	if err != nil {
 		return status.Errorf(codes.Internal, "failed to create agent ID: %v", err)
 	}
@@ -139,46 +133,34 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 		Response: &nodeattestorv1.AttestResponse_AgentAttributes{
 			AgentAttributes: &nodeattestorv1.AgentAttributes{
 				SpiffeId:       id.String(),
-				SelectorValues: selectorValues(token),
+				SelectorValues: selectorValues(machine),
 				CanReattest:    false,
 			},
 		},
 	})
 }
 
-func (p *Plugin) verifyToken(ctx context.Context, config *Config, raw string) (common.IdentityToken, error) {
-	var token common.IdentityToken
-
-	parsed, err := jwt.ParseSigned(raw, allowedAlgorithms)
+// validate checks the signature, issuer, audience and lifetime of the token,
+// and that a trusted compute service attested its machine claims. The platform
+// sets the attesting service from the identity of the service that minted the
+// token, so no other principal can produce a token that compute attested.
+func (p *Plugin) validate(ctx context.Context, config *Config, raw string) (common.Machine, error) {
+	payload, err := config.validator.Validate(ctx, raw, config.Audience)
 	if err != nil {
-		return token, status.Errorf(codes.InvalidArgument, "unable to parse the identity token: %v", err)
-	}
-	if len(parsed.Headers) != 1 {
-		return token, status.Error(codes.InvalidArgument, "identity token must have exactly one signature")
+		return common.Machine{}, status.Errorf(codes.PermissionDenied, "invalid identity token: %v", err)
 	}
 
-	keys, err := config.jwks.keysFor(ctx, parsed.Headers[0].KeyID)
+	claims, err := payload.Machine(computeService)
 	if err != nil {
-		return token, status.Errorf(codes.Unavailable, "unable to retrieve token signing keys: %v", err)
-	}
-	if err := parsed.Claims(keys, &token); err != nil {
-		return token, status.Errorf(codes.InvalidArgument, "failed to validate the identity token signature: %v", err)
+		return common.Machine{}, status.Errorf(codes.PermissionDenied, "identity token is not a machine identity token: %v", err)
 	}
 
-	if token.Expiry == nil {
-		return token, status.Error(codes.PermissionDenied, "identity token has no exp claim")
+	email, _ := payload.Claims["email"].(string)
+	machine, err := common.NewMachine(claims, payload.Subject, email)
+	if err != nil {
+		return common.Machine{}, status.Errorf(codes.PermissionDenied, "identity token is not a machine identity token: %v", err)
 	}
-	if err := token.ValidateWithLeeway(jwt.Expected{
-		Issuer:      config.Issuer,
-		AnyAudience: jwt.Audience{config.Audience},
-		Time:        p.now(),
-	}, clockLeeway); err != nil {
-		return token, status.Errorf(codes.PermissionDenied, "failed to validate the identity token claims: %v", err)
-	}
-	if err := token.ValidateMachineClaims(); err != nil {
-		return token, status.Errorf(codes.PermissionDenied, "identity token is not a machine identity token: %v", err)
-	}
-	return token, nil
+	return machine, nil
 }
 
 func (p *Plugin) assessTOFU(ctx context.Context, agentID string) error {
@@ -194,17 +176,18 @@ func (p *Plugin) assessTOFU(ctx context.Context, agentID string) error {
 	}
 }
 
-func selectorValues(token common.IdentityToken) []string {
-	c := token.CBWS.Claims
+func selectorValues(m common.Machine) []string {
 	values := []string{
-		"project:" + c.ProjectName(),
-		"zone:" + c.Zone,
-		"machine-name:" + c.MachineName(),
-		"machine-id:" + c.MachineID,
-		"sa:" + token.Subject,
+		"project:" + m.ProjectName,
+		"machine-name:" + m.MachineName,
+		"machine-id:" + m.MachineID,
+		"sa:" + m.ServiceAccount,
 	}
-	if token.Email != "" {
-		values = append(values, "sa-email:"+token.Email)
+	if m.Zone != "" {
+		values = append(values, "zone:"+m.Zone)
+	}
+	if m.ServiceAccountEmail != "" {
+		values = append(values, "sa-email:"+m.ServiceAccountEmail)
 	}
 	return values
 }
@@ -267,17 +250,34 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 		config.Audience = common.DefaultAudience
 	}
 	if config.Issuer == "" {
-		config.Issuer = common.DefaultIssuer
+		config.Issuer = idtoken.DefaultIssuer
 	}
-	if config.JWKSURL == "" {
-		config.JWKSURL = defaultJWKSURL
+	if err := checkIssuer(config.Issuer); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "issuer %q: %v", config.Issuer, err)
 	}
-	if !strings.HasPrefix(config.JWKSURL, "https://") {
-		return nil, status.Errorf(codes.InvalidArgument, "jwks_url %q must use https", config.JWKSURL)
-	}
-	config.jwks = newJWKSSource(config.JWKSURL, p.httpClient)
+	config.validator = idtoken.NewValidator(
+		idtoken.WithIssuer(config.Issuer),
+		idtoken.WithHTTPClient(p.httpClient),
+	)
 
 	return config, nil
+}
+
+// checkIssuer refuses an issuer that the SDK validator would only refuse when
+// the first token arrives: one not served over https. A loopback issuer is
+// allowed, as the validator allows it for tests and local setups.
+func checkIssuer(issuer string) error {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return errors.New("must use https")
 }
 
 func (p *Plugin) getConfig() (*Config, error) {

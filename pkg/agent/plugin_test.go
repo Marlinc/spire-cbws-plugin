@@ -1,9 +1,8 @@
-package agent_test
+package agent
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"errors"
 	"testing"
 
 	"github.com/spiffe/spire-plugin-sdk/pluginsdk"
@@ -12,15 +11,34 @@ import (
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/marlinc/spire-cbws-plugin/pkg/agent"
 )
 
-func serve(t *testing.T, hcl string) *nodeattestorv1.NodeAttestorPluginClient {
+type fakeSource struct {
+	token string
+	err   error
+}
+
+func (s fakeSource) Token() (*oauth2.Token, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &oauth2.Token{AccessToken: s.token}, nil
+}
+
+// serve configures the plugin with hcl. It returns the client and the
+// audience the plugin asked its token source for.
+func serve(t *testing.T, hcl string, source oauth2.TokenSource) (*nodeattestorv1.NodeAttestorPluginClient, *string) {
 	t.Helper()
-	p := agent.New()
+	var audience string
+	p := New()
+	p.newTokenSource = func(_ context.Context, aud string) oauth2.TokenSource {
+		audience = aud
+		return source
+	}
+
 	client := new(nodeattestorv1.NodeAttestorPluginClient)
 	configClient := new(configv1.ConfigServiceClient)
 	plugintest.ServeInBackground(t, plugintest.Config{
@@ -34,20 +52,13 @@ func serve(t *testing.T, hcl string) *nodeattestorv1.NodeAttestorPluginClient {
 		HclConfiguration:  hcl,
 	})
 	require.NoError(t, err)
-	return client
+	return client, &audience
 }
 
 func TestAidAttestationSendsToken(t *testing.T) {
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/cbws/core/identity", r.URL.Path)
-		assert.Equal(t, "spire-cbws-node-attestor", r.URL.Query().Get("audience"))
-		assert.Equal(t, "full", r.URL.Query().Get("format"))
-		assert.Equal(t, "true", r.URL.Query().Get("include_email"))
-		_, _ = w.Write([]byte("header.payload.signature"))
-	}))
-	defer metadata.Close()
+	client, audience := serve(t, ``, fakeSource{token: "header.payload.signature"})
+	assert.Equal(t, "spire-cbws-node-attestor", *audience)
 
-	client := serve(t, `metadata_url = "`+metadata.URL+`"`)
 	stream, err := client.AidAttestation(context.Background())
 	require.NoError(t, err)
 	resp, err := stream.Recv()
@@ -56,31 +67,16 @@ func TestAidAttestationSendsToken(t *testing.T) {
 }
 
 func TestAidAttestationCustomAudience(t *testing.T) {
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "spire://prod", r.URL.Query().Get("audience"))
-		_, _ = w.Write([]byte("t"))
-	}))
-	defer metadata.Close()
-
-	client := serve(t, `metadata_url = "`+metadata.URL+`"
-		audience = "spire://prod"`)
-	stream, err := client.AidAttestation(context.Background())
-	require.NoError(t, err)
-	_, err = stream.Recv()
-	require.NoError(t, err)
+	_, audience := serve(t, `audience = "spire://prod"`, fakeSource{token: "t"})
+	assert.Equal(t, "spire://prod", *audience)
 }
 
-func TestAidAttestationMetadataError(t *testing.T) {
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "machine has no service account", http.StatusNotFound)
-	}))
-	defer metadata.Close()
-
-	client := serve(t, `metadata_url = "`+metadata.URL+`"`)
+func TestAidAttestationTokenError(t *testing.T) {
+	client, _ := serve(t, ``, fakeSource{err: errors.New("the machine has no service account")})
 	stream, err := client.AidAttestation(context.Background())
 	require.NoError(t, err)
 	_, err = stream.Recv()
 	require.Error(t, err)
 	assert.Equal(t, codes.Internal, status.Code(err))
-	assert.Contains(t, err.Error(), "404")
+	assert.Contains(t, err.Error(), "no service account")
 }
