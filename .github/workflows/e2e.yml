@@ -1,0 +1,99 @@
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Creates a machine with a service account, runs SPIRE on it with cbws_iit,
+  # and deletes the machine. See test/e2e/run.sh.
+  attest:
+    # Pull requests from forks don't get an OIDC token. Without the CBWS
+    # repository variables there is nothing to authenticate with.
+    if: >-
+      vars.CBWS_PROVIDER != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MACHINE_NAME: spire-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      # /cbws/core/identity is only available on the s2 types.
+      MACHINE_TYPE: s2.1
+      MACHINE_ZONE: nl-ein-2
+      MACHINE_SERVICE_ACCOUNT: ${{ vars.CBWS_MACHINE_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build bundle
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle"
+          go build -trimpath -o "$RUNNER_TEMP/bundle/spire-cbws-plugin-agent" ./cmd/agent
+          go build -trimpath -o "$RUNNER_TEMP/bundle/spire-cbws-plugin-server" ./cmd/server
+          cp test/e2e/run.sh "$RUNNER_TEMP/bundle/"
+
+      - uses: Marlinc/cbws-auth-action@81f1f1e46e88155dad88ba4ede3b1c4a2f19eceb # v0.1.0
+        with:
+          workload-identity-provider: ${{ vars.CBWS_PROVIDER }}
+          service-account: ${{ vars.CBWS_SERVICE_ACCOUNT }}
+          project: ${{ vars.CBWS_PROJECT }}
+          install-cli: "true"
+
+      - name: Create machine
+        run: |
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/id_ed25519"
+          cbws -p "$CBWS_PROJECT" compute machines create "$MACHINE_NAME" "$MACHINE_TYPE" \
+            --zone "$MACHINE_ZONE" \
+            --service-account "$MACHINE_SERVICE_ACCOUNT" \
+            --ssh-key "$RUNNER_TEMP/id_ed25519.pub"
+          address=$(cbws -p "$CBWS_PROJECT" compute machines get "$MACHINE_NAME" -f json | jq -r '.address // empty')
+          if [ -z "$address" ]; then
+            echo "::error::machine $MACHINE_NAME has no address"
+            exit 1
+          fi
+          echo "MACHINE_ADDRESS=$address" >> "$GITHUB_ENV"
+
+      - name: Wait for SSH
+        run: |
+          for _ in $(seq 60); do
+            if ssh -i "$RUNNER_TEMP/id_ed25519" -o BatchMode=yes -o ConnectTimeout=5 \
+                -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+                "ubuntu@$MACHINE_ADDRESS" true 2>/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::machine $MACHINE_NAME did not accept SSH"
+          exit 1
+
+      - name: Attest
+        run: |
+          ssh_opts=(-i "$RUNNER_TEMP/id_ed25519" -o BatchMode=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts")
+          scp "${ssh_opts[@]}" -r "$RUNNER_TEMP/bundle" "ubuntu@$MACHINE_ADDRESS:bundle"
+          ssh "${ssh_opts[@]}" "ubuntu@$MACHINE_ADDRESS" ./bundle/run.sh
+
+      - name: Delete machine
+        if: always()
+        run: |
+          if cbws -p "$CBWS_PROJECT" compute machines get "$MACHINE_NAME" >/dev/null 2>&1; then
+            cbws -p "$CBWS_PROJECT" compute machines delete "$MACHINE_NAME"
+          fi
