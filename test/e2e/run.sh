@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of cbws_iit on a CBWS machine.
+# End-to-end test of cbws_mit on a CBWS machine.
 #
 # Run it as root on an s2 machine that has a service account, with the plugin
 # binaries in the same directory:
@@ -7,7 +7,7 @@
 #   ./run.sh
 #
 # It starts a SPIRE server and agent on 127.0.0.1, attests the agent with
-# cbws_iit, and then checks that a second attestation of the same machine is
+# cbws_mit, and then checks that a second attestation of the same machine is
 # refused. Everything it creates is under a temporary directory that is
 # removed on exit.
 set -euo pipefail
@@ -74,7 +74,7 @@ plugins {
     KeyManager "memory" {
         plugin_data {}
     }
-    NodeAttestor "cbws_iit" {
+    NodeAttestor "cbws_mit" {
         plugin_cmd = "$here/spire-cbws-plugin-server"
         plugin_checksum = "$server_sum"
         plugin_data {
@@ -99,7 +99,7 @@ plugins {
     KeyManager "memory" {
         plugin_data {}
     }
-    NodeAttestor "cbws_iit" {
+    NodeAttestor "cbws_mit" {
         plugin_cmd = "$here/spire-cbws-plugin-agent"
         plugin_checksum = "$agent_sum"
         plugin_data {}
@@ -137,11 +137,11 @@ wait_healthy "$bin/spire-agent" healthcheck -socketPath "$work/agent1/agent.sock
 pass "agent attested"
 
 "$bin/spire-server" agent list -socketPath "$work/server.sock" | tee agents.txt
-agent_id=$(grep -o "spiffe://$TRUST_DOMAIN/spire/agent/cbws_iit/$project/[^ ]*" agents.txt | head -1)
-[[ -n "$agent_id" ]] || fail "agent list has no cbws_iit agent ID for project $project"
+agent_id=$(grep -o "spiffe://$TRUST_DOMAIN/spire/agent/cbws_mit/$project/[^ ]*" agents.txt | head -1)
+[[ -n "$agent_id" ]] || fail "agent list has no cbws_mit agent ID for project $project"
 "$bin/spire-server" agent show -socketPath "$work/server.sock" -spiffeID "$agent_id" | tee agent.txt
 for sel in project zone machine-name machine-id sa sa-email; do
-	grep -q "cbws_iit:$sel:" agent.txt || fail "agent has no $sel selector"
+	grep -q "cbws_mit:$sel:" agent.txt || fail "agent has no $sel selector"
 done
 pass "agent ID and selectors are present"
 

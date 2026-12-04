@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Creates a machine with a service account, runs SPIRE on it with cbws_iit,
+  # Creates a machine with a service account, runs SPIRE on it with cbws_mit,
   # and deletes the machine. See test/e2e/run.sh.
   attest:
     # Pull requests from forks don't get an OIDC token. Without the CBWS

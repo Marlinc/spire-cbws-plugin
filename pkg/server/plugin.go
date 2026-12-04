@@ -1,4 +1,4 @@
-// Package server implements the server side of the cbws_iit node attestor. It
+// Package server implements the server side of the cbws_mit node attestor. It
 // verifies a machine ID token from the CBWS metadata server and derives the
 // agent ID and selectors from its machine claims.
 package server

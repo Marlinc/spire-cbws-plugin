@@ -1,4 +1,4 @@
-// Package agent implements the agent side of the cbws_iit node attestor. It
+// Package agent implements the agent side of the cbws_mit node attestor. It
 // fetches a machine ID token from the CBWS metadata server and sends it to the
 // server as the attestation payload.
 package agent

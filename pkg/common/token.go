@@ -1,5 +1,5 @@
 // Package common holds the types and rules that the agent and server plugins
-// of the cbws_iit node attestor share.
+// of the cbws_mit node attestor share.
 package common
 
 import (
@@ -14,7 +14,7 @@ import (
 
 const (
 	// PluginName is the name of the node attestor in SPIRE configuration.
-	PluginName = "cbws_iit"
+	PluginName = "cbws_mit"
 
 	// DefaultAudience is the aud claim the agent requests and the server
 	// expects. Both sides must agree on it.

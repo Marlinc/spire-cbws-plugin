@@ -152,7 +152,7 @@ func TestAttestSuccess(t *testing.T) {
 
 	attrs := resp.GetAgentAttributes()
 	require.NotNil(t, attrs)
-	assert.Equal(t, "spiffe://example.org/spire/agent/cbws_iit/"+testProject+"/"+testMachineID, attrs.SpiffeId)
+	assert.Equal(t, "spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID, attrs.SpiffeId)
 	assert.ElementsMatch(t, []string{
 		"project:" + testProject,
 		"zone:nl-ein-2",
@@ -284,7 +284,7 @@ func TestAttestRejects(t *testing.T) {
 
 func TestAttestRefusesSecondAttestation(t *testing.T) {
 	f := newFixture(t)
-	f.store.attested["spiffe://example.org/spire/agent/cbws_iit/"+testProject+"/"+testMachineID] = true
+	f.store.attested["spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID] = true
 
 	_, err := f.attest(t, sign(t, f.key, jose.RS256, validClaims()))
 	require.Error(t, err)

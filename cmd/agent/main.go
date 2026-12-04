@@ -1,4 +1,4 @@
-// Command spire-cbws-plugin-agent is the agent plugin binary of the cbws_iit node
+// Command spire-cbws-plugin-agent is the agent plugin binary of the cbws_mit node
 // attestor.
 package main
 

@@ -2,10 +2,11 @@
 
 SPIRE plugins for the CBWS cloud platform.
 
-This repository contains `cbws_iit`, a node attestor for CBWS compute machines.
-It follows the design of the built-in `gcp_iit` attestor: the agent sends a
-machine ID token from the metadata server, and the server verifies the token
-and makes the agent ID from its claims.
+This repository contains `cbws_mit`, a node attestor for CBWS compute machines.
+MIT stands for machine identity token. The attestor follows the design of the
+built-in `gcp_iit` (instance identity token) attestor: the agent sends a
+machine identity token from the metadata server, and the server verifies the
+token and makes the agent ID from its claims.
 
 The plugins are external SPIRE plugins, built on
 [spire-plugin-sdk](https://github.com/spiffe/spire-plugin-sdk).
@@ -30,7 +31,7 @@ The plugins are external SPIRE plugins, built on
    again, evict its agent first.
 
 The default agent ID is
-`spiffe://<trust-domain>/spire/agent/cbws_iit/<project>/<machine-id>`. It uses the
+`spiffe://<trust-domain>/spire/agent/cbws_mit/<project>/<machine-id>`. It uses the
 machine ID, so a machine that is deleted and created again with the same name
 gets a new ID.
 
@@ -61,12 +62,12 @@ to the Compute service agent of the project in the claims.
 
 | Selector | Example |
 | --- | --- |
-| `cbws_iit:project:<name>` | `cbws_iit:project:my-project` |
-| `cbws_iit:zone:<zone>` | `cbws_iit:zone:nl-ein-2` |
-| `cbws_iit:machine-name:<name>` | `cbws_iit:machine-name:web-1` |
-| `cbws_iit:machine-id:<uuid>` | `cbws_iit:machine-id:57727f16-...` |
-| `cbws_iit:sa:<uuid>` | The `sub` of the token: the service account ID. |
-| `cbws_iit:sa-email:<email>` | Only when the token has an `email` claim. |
+| `cbws_mit:project:<name>` | `cbws_mit:project:my-project` |
+| `cbws_mit:zone:<zone>` | `cbws_mit:zone:nl-ein-2` |
+| `cbws_mit:machine-name:<name>` | `cbws_mit:machine-name:web-1` |
+| `cbws_mit:machine-id:<uuid>` | `cbws_mit:machine-id:57727f16-...` |
+| `cbws_mit:sa:<uuid>` | The `sub` of the token: the service account ID. |
+| `cbws_mit:sa-email:<email>` | Only when the token has an `email` claim. |
 
 ## Build
 
@@ -81,7 +82,7 @@ go test ./...
 ### Server
 
 ```hcl
-NodeAttestor "cbws_iit" {
+NodeAttestor "cbws_mit" {
   plugin_cmd      = "/opt/spire/plugins/spire-cbws-plugin-server"
   plugin_checksum = "<sha256 of the binary>"
   plugin_data {
@@ -101,7 +102,7 @@ NodeAttestor "cbws_iit" {
 ### Agent
 
 ```hcl
-NodeAttestor "cbws_iit" {
+NodeAttestor "cbws_mit" {
   plugin_cmd      = "/opt/spire/plugins/spire-cbws-plugin-agent"
   plugin_checksum = "<sha256 of the binary>"
   plugin_data {}
