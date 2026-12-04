@@ -65,7 +65,9 @@ jobs:
             --zone "$MACHINE_ZONE" \
             --service-account "$MACHINE_SERVICE_ACCOUNT" \
             --ssh-key "$RUNNER_TEMP/id_ed25519.pub"
-          address=$(cbws -p "$CBWS_PROJECT" compute machines get "$MACHINE_NAME" -f json | jq -r '.address // empty')
+          # "machines get" ignores -f json, so the address comes from the list.
+          address=$(cbws -p "$CBWS_PROJECT" compute machines list -f json |
+            jq -r --arg name "projects/$CBWS_PROJECT/machines/$MACHINE_NAME" '.[] | select(.name == $name) | .address // empty')
           if [ -z "$address" ]; then
             echo "::error::machine $MACHINE_NAME has no address"
             exit 1
