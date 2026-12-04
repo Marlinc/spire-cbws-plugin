@@ -73,10 +73,14 @@ Each [release](https://github.com/Marlinc/spire-cbws-plugin/releases) has the
 bare binaries for Linux `amd64` and `arm64`, a `tar.gz` archive with both
 binaries for each architecture, and a `SHA256SUMS` file.
 
-Download the binary that you need. This example installs the agent plugin:
+Download the binary that you need. This example installs the agent plugin of
+the latest release. To install a specific release, set `VERSION` to its tag,
+such as `v0.2.0`.
 
 ```sh
-VERSION=v0.1.0
+VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+  https://github.com/Marlinc/spire-cbws-plugin/releases/latest)
+VERSION=${VERSION##*/}
 ARCH=amd64
 BASE=https://github.com/Marlinc/spire-cbws-plugin/releases/download/$VERSION
 FILE=spire-cbws-plugin-agent_${VERSION}_linux_$ARCH
