@@ -259,6 +259,11 @@ func TestAttestRejects(t *testing.T) {
 			message: "is not a machine in project",
 		},
 		{
+			name:    "no machine ID",
+			mutate:  func(c jwt.MapClaims) { delete(machineClaims(c), "machine_id") },
+			message: "not a machine identity token",
+		},
+		{
 			name: "project not allowed",
 			mutate: func(c jwt.MapClaims) {
 				machineClaims(c)["project"] = "projects/other-project"
@@ -371,4 +376,23 @@ func TestConfigure(t *testing.T) {
 	assert.Equal(t, common.DefaultAudience, config.Audience)
 	assert.Equal(t, "https://accounts.cbws.cloud/", config.Issuer)
 	assert.False(t, config.CanReattest)
+}
+
+func TestConfigureReattestNeedsUniqueAgentID(t *testing.T) {
+	core := &configv1.CoreConfiguration{TrustDomain: "example.org"}
+
+	_, err := New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true
+		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must include the machine ID")
+
+	_, err = New().buildConfig(core, `project_allow_list = ["p"]
+		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
+	require.NoError(t, err)
+
+	config, err := New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true`)
+	require.NoError(t, err)
+	assert.True(t, config.CanReattest)
 }

@@ -160,6 +160,16 @@ when its SVID is near expiry, in place of renewing it. An agent that is
 evicted, or that loses its data directory, also attests again without manual
 action. The agent configuration does not change.
 
+The option has an effect only at attestation. An agent that attested before
+you enabled it stays not re-attestable: it renews its SVID and does not attest
+again, also after a restart. To change such an agent, make it attest again.
+For example, stop the agent, remove its data directory and start it again.
+
+With this option, `agent_path_template` must give each machine a different
+agent ID, so it must include `MachineID`. The server refuses a configuration
+that does not. Without the trust on first use check, a shared agent ID lets one
+machine attest as another.
+
 The server then does not check if the agent ID is already attested. Every
 attestation must still pass all the token checks above.
 

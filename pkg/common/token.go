@@ -53,6 +53,10 @@ func NewMachine(claims *idtoken.MachineClaims, subject, email string) (Machine, 
 		return Machine{}, fmt.Errorf("token machine %q is not a machine in project %q", claims.Machine, claims.Project)
 	}
 
+	if claims.MachineID == "" {
+		return Machine{}, fmt.Errorf("token has no machine ID")
+	}
+
 	if subject == "" {
 		return Machine{}, fmt.Errorf("token has no sub claim")
 	}

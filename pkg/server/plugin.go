@@ -254,6 +254,11 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "failed to parse agent path template %q: %v", config.AgentPathTemplate, err)
 	}
+	if config.CanReattest {
+		if err := checkUniqueAgentID(td, config.pathTmpl); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "agent path template %q cannot be used with can_reattest: %v", config.AgentPathTemplate, err)
+		}
+	}
 
 	if config.Audience == "" {
 		config.Audience = common.DefaultAudience
@@ -270,6 +275,34 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 	)
 
 	return config, nil
+}
+
+// checkUniqueAgentID refuses a template that gives two machines the same
+// agent ID. Without the trust on first use check, a shared agent ID lets one
+// machine attest as another and get the identities that registration entries
+// give to it. Machine IDs are unique, so the template is accepted when two
+// machines that differ only in their machine ID get different agent IDs.
+func checkUniqueAgentID(td spiffeid.TrustDomain, tmpl *common.AgentPathTemplate) error {
+	machine := common.Machine{
+		ProjectName:    "project",
+		MachineName:    "machine",
+		MachineID:      "00000000-0000-0000-0000-000000000001",
+		Zone:           "zone",
+		ServiceAccount: "service-account",
+	}
+	first, err := common.MakeAgentID(td, tmpl, machine)
+	if err != nil {
+		return err
+	}
+	machine.MachineID = "00000000-0000-0000-0000-000000000002"
+	second, err := common.MakeAgentID(td, tmpl, machine)
+	if err != nil {
+		return err
+	}
+	if first == second {
+		return errors.New("the agent ID must include the machine ID")
+	}
+	return nil
 }
 
 // checkIssuer refuses an issuer that the SDK validator would only refuse when
