@@ -54,8 +54,9 @@ type Config struct {
 	// CanReattest lets an attested agent attest again with a new token, in
 	// place of renewing its SVID, and turns off the trust on first use check.
 	// Any process that can get a token from the metadata server can then
-	// attest as the machine, so enable it only on machines where unprivileged
-	// processes cannot reach the metadata server.
+	// attest as the machine and get the identities that registration entries
+	// give to it. Every machine with registration entries must therefore
+	// limit the metadata server to privileged processes.
 	CanReattest bool `hcl:"can_reattest"`
 
 	trustDomain spiffeid.TrustDomain

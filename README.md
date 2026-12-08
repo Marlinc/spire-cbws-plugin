@@ -164,13 +164,23 @@ The server then does not check if the agent ID is already attested. Every
 attestation must still pass all the token checks above.
 
 Re-attestation removes the protection of trust on first use. Any process that
-gets a valid token for the machine can attest as that machine. Before you
-enable it, make sure of these items:
+gets a valid token for the machine can attest as that machine. On a machine
+where an unprivileged process can connect to the metadata server, that process
+can get the agent identity of the machine. It then gets every workload
+identity that the registration entries give to that agent.
 
-* Only root on the machine can connect to the metadata server. Without this
-  guard, an unprivileged process can get a token and an agent SVID.
-* All machines in `project_allow_list` have the guard. The option applies to
-  every machine that the server attests.
+The agent identity alone gives nothing. The risk is in the registration
+entries. Before you enable the option, make sure that only root can connect to
+the metadata server on every machine that has registration entries. Include
+these machines:
+
+* Machines that are the parent of an entry, through their agent ID.
+* Machines that match a node alias that is the parent of an entry. A node
+  alias with a selector such as `cbws_mit:project:<name>` matches every
+  machine in that project, so the guard is then necessary on all of them.
+
+A machine in `project_allow_list` without the guard and without registration
+entries gets only its own agent identity.
 
 Use a short `agent_ttl` on the server with this option, so that the agent
 attests again often and a deleted or changed machine loses its identity soon.
