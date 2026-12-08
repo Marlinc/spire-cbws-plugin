@@ -165,10 +165,11 @@ you enabled it stays not re-attestable: it renews its SVID and does not attest
 again, also after a restart. To change such an agent, make it attest again.
 For example, stop the agent, remove its data directory and start it again.
 
-With this option, `agent_path_template` must give each machine a different
-agent ID, so it must include `MachineID`. The server refuses a configuration
-that does not. Without the trust on first use check, a shared agent ID lets one
-machine attest as another.
+With this option, the last path segment of each agent ID must be the machine
+ID, so `agent_path_template` must end with `{{ .MachineID }}`. Without the
+trust on first use check, a shared agent ID lets one machine attest as
+another. The server refuses a template that does not end with the machine ID,
+and refuses each attestation whose agent ID does not end with it.
 
 The server then does not check if the agent ID is already attested. Every
 attestation must still pass all the token checks above.

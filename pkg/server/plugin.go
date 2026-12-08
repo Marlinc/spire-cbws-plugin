@@ -132,7 +132,12 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 		return status.Errorf(codes.Internal, "failed to create agent ID: %v", err)
 	}
 
-	if !config.CanReattest {
+	if config.CanReattest {
+		if err := checkMachineAgentID(id, machine.MachineID); err != nil {
+			p.logger.Error("Agent ID does not end with the machine ID", "spiffe_id", id.String(), "machine_id", machine.MachineID)
+			return status.Errorf(codes.Internal, "agent ID cannot be used with can_reattest: %v", err)
+		}
+	} else {
 		if err := p.assessTOFU(stream.Context(), id.String()); err != nil {
 			return err
 		}
@@ -255,7 +260,7 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 		return nil, status.Errorf(codes.InvalidArgument, "failed to parse agent path template %q: %v", config.AgentPathTemplate, err)
 	}
 	if config.CanReattest {
-		if err := checkUniqueAgentID(td, config.pathTmpl); err != nil {
+		if err := checkAgentPathTemplate(td, config.pathTmpl); err != nil {
 			return nil, status.Errorf(codes.InvalidArgument, "agent path template %q cannot be used with can_reattest: %v", config.AgentPathTemplate, err)
 		}
 	}
@@ -277,12 +282,23 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 	return config, nil
 }
 
-// checkUniqueAgentID refuses a template that gives two machines the same
-// agent ID. Without the trust on first use check, a shared agent ID lets one
-// machine attest as another and get the identities that registration entries
-// give to it. Machine IDs are unique, so the template is accepted when two
-// machines that differ only in their machine ID get different agent IDs.
-func checkUniqueAgentID(td spiffeid.TrustDomain, tmpl *common.AgentPathTemplate) error {
+// checkMachineAgentID requires that the last path segment of the agent ID is
+// the machine ID. Without the trust on first use check, a shared agent ID lets
+// one machine attest as another and get the identities that registration
+// entries give to it. Machine IDs are unique, so an agent ID that ends with
+// the machine ID belongs to one machine only, for every template.
+func checkMachineAgentID(id spiffeid.ID, machineID string) error {
+	path := id.Path()
+	if machineID == "" || path[strings.LastIndex(path, "/")+1:] != machineID {
+		return errors.New("the agent ID must end with the machine ID")
+	}
+	return nil
+}
+
+// checkAgentPathTemplate refuses at configuration a template that fails
+// checkMachineAgentID for a sample machine. Attest applies the check to every
+// machine, so a template that passes here can still be refused there.
+func checkAgentPathTemplate(td spiffeid.TrustDomain, tmpl *common.AgentPathTemplate) error {
 	machine := common.Machine{
 		ProjectName:    "project",
 		MachineName:    "machine",
@@ -290,19 +306,11 @@ func checkUniqueAgentID(td spiffeid.TrustDomain, tmpl *common.AgentPathTemplate)
 		Zone:           "zone",
 		ServiceAccount: "service-account",
 	}
-	first, err := common.MakeAgentID(td, tmpl, machine)
+	id, err := common.MakeAgentID(td, tmpl, machine)
 	if err != nil {
 		return err
 	}
-	machine.MachineID = "00000000-0000-0000-0000-000000000002"
-	second, err := common.MakeAgentID(td, tmpl, machine)
-	if err != nil {
-		return err
-	}
-	if first == second {
-		return errors.New("the agent ID must include the machine ID")
-	}
-	return nil
+	return checkMachineAgentID(id, machine.MachineID)
 }
 
 // checkIssuer refuses an issuer that the SDK validator would only refuse when

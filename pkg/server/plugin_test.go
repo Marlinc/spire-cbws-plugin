@@ -331,6 +331,17 @@ func TestAttestReattest(t *testing.T) {
 	assert.True(t, attrs.CanReattest)
 }
 
+// A template can pass the configuration check for its sample machine and
+// still give other machines a shared agent ID. Attest refuses those.
+func TestAttestReattestRefusesSharedAgentID(t *testing.T) {
+	f := newFixture(t, `can_reattest = true
+		agent_path_template = "/cbws_mit/{{ if eq .ProjectName \"project\" }}{{ .MachineID }}{{ else }}shared{{ end }}"`)
+
+	_, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, f.validClaims()))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must end with the machine ID")
+}
+
 func TestAttestReattestStillValidatesToken(t *testing.T) {
 	f := newFixture(t, `can_reattest = true`)
 	claims := f.validClaims()
@@ -385,7 +396,13 @@ func TestConfigureReattestNeedsUniqueAgentID(t *testing.T) {
 		can_reattest = true
 		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "must include the machine ID")
+	assert.Contains(t, err.Error(), "must end with the machine ID")
+
+	_, err = New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true
+		agent_path_template = "/{{ .PluginName }}/{{ .MachineID }}/{{ .MachineName }}"`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must end with the machine ID")
 
 	_, err = New().buildConfig(core, `project_allow_list = ["p"]
 		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
