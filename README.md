@@ -27,9 +27,11 @@ validate tokens with the [CBWS SDK for Go](https://github.com/cbws/go-sdk).
    * `cbws.service` is `compute.cbws.cloud`.
    * `cbws.claims.machine` is a machine in `cbws.claims.project`.
    * The project is in `project_allow_list`.
-3. The server refuses an agent ID that is already attested (trust on first
-   use), the same as `gcp_iit`. An agent cannot re-attest. To attest a machine
-   again, evict its agent first.
+3. By default, the server refuses an agent ID that is already attested (trust
+   on first use), the same as `gcp_iit`. An agent cannot re-attest. To attest a
+   machine again, evict its agent first. With `can_reattest = true`, the server
+   skips this check and the agent re-attests with a new token in place of
+   renewing its SVID. See [Re-attestation](#re-attestation).
 
 The default agent ID is
 `spiffe://<trust-domain>/spire/agent/cbws_mit/<project>/<machine-id>`. It uses the
@@ -129,6 +131,8 @@ NodeAttestor "cbws_mit" {
 | `agent_path_template` | `/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineID }}` | A Go text/template for the agent ID path below `/spire/agent`. Fields: `PluginName`, `ProjectName`, `MachineName`, `MachineID`, `Zone`, `ServiceAccount`. |
 | `audience` | `spire-cbws-node-attestor` | The `aud` claim to require. It must be the same as on the agent. |
 | `issuer` | `https://accounts.cbws.cloud/` | The `iss` claim to require. The signing keys come from its OIDC discovery document. Must use HTTPS. |
+| `can_reattest` | `false` | Let agents re-attest with a new token, and turn off the trust on first use check. See [Re-attestation](#re-attestation). |
+
 ### Agent
 
 ```hcl
@@ -147,3 +151,47 @@ The agent always uses the metadata server at `169.254.169.254`.
 
 Use one audience for each SPIRE deployment, so a token for one server cannot
 be used on another.
+
+## Re-attestation
+
+With `can_reattest = true`, the server marks each agent as able to re-attest.
+The agent then gets a new token from the metadata server and attests again
+when its SVID is near expiry, in place of renewing it. An agent that is
+evicted, or that loses its data directory, also attests again without manual
+action. The agent configuration does not change.
+
+The option has an effect only at attestation. An agent that attested before
+you enabled it stays not re-attestable: it renews its SVID and does not attest
+again, also after a restart. To change such an agent, make it attest again.
+For example, stop the agent, remove its data directory and start it again.
+
+With this option, the last path segment of each agent ID must be the machine
+ID, so `agent_path_template` must end with `{{ .MachineID }}`. Without the
+trust on first use check, a shared agent ID lets one machine attest as
+another. The server refuses a template that does not end with the machine ID,
+and refuses each attestation whose agent ID does not end with it.
+
+The server then does not check if the agent ID is already attested. Every
+attestation must still pass all the token checks above.
+
+Re-attestation removes the protection of trust on first use. Any process that
+gets a valid token for the machine can attest as that machine. On a machine
+where an unprivileged process can connect to the metadata server, that process
+can get the agent identity of the machine. It then gets every workload
+identity that the registration entries give to that agent.
+
+The agent identity alone gives nothing. The risk is in the registration
+entries. Before you enable the option, make sure that only root can connect to
+the metadata server on every machine that has registration entries. Include
+these machines:
+
+* Machines that are the parent of an entry, through their agent ID.
+* Machines that match a node alias that is the parent of an entry. A node
+  alias with a selector such as `cbws_mit:project:<name>` matches every
+  machine in that project, so the guard is then necessary on all of them.
+
+A machine in `project_allow_list` without the guard and without registration
+entries gets only its own agent identity.
+
+Use a short `agent_ttl` on the server with this option, so that the agent
+attests again often and a deleted or changed machine loses its identity soon.

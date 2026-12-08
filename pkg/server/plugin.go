@@ -51,6 +51,13 @@ type Config struct {
 	// Issuer is the iss claim to require. Its signing keys are found through
 	// its OIDC discovery document.
 	Issuer string `hcl:"issuer"`
+	// CanReattest lets an attested agent attest again with a new token, in
+	// place of renewing its SVID, and turns off the trust on first use check.
+	// Any process that can get a token from the metadata server can then
+	// attest as the machine and get the identities that registration entries
+	// give to it. Every machine with registration entries must therefore
+	// limit the metadata server to privileged processes.
+	CanReattest bool `hcl:"can_reattest"`
 
 	trustDomain spiffeid.TrustDomain
 	projects    []string
@@ -86,7 +93,7 @@ func (p *Plugin) SetLogger(logger hclog.Logger) {
 
 // BrokerHostServices implements pluginsdk.NeedsHostServices. The AgentStore
 // host service is required to refuse a second attestation of the same agent
-// ID.
+// ID when can_reattest is off.
 func (p *Plugin) BrokerHostServices(broker pluginsdk.ServiceBroker) error {
 	if !broker.BrokerClient(&p.store) {
 		return status.Error(codes.Internal, "required AgentStore host service not available")
@@ -125,8 +132,15 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 		return status.Errorf(codes.Internal, "failed to create agent ID: %v", err)
 	}
 
-	if err := p.assessTOFU(stream.Context(), id.String()); err != nil {
-		return err
+	if config.CanReattest {
+		if err := checkMachineAgentID(id, machine.MachineID); err != nil {
+			p.logger.Error("Agent ID does not end with the machine ID", "spiffe_id", id.String(), "machine_id", machine.MachineID)
+			return status.Errorf(codes.Internal, "agent ID cannot be used with can_reattest: %v", err)
+		}
+	} else {
+		if err := p.assessTOFU(stream.Context(), id.String()); err != nil {
+			return err
+		}
 	}
 
 	return stream.Send(&nodeattestorv1.AttestResponse{
@@ -134,7 +148,7 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 			AgentAttributes: &nodeattestorv1.AgentAttributes{
 				SpiffeId:       id.String(),
 				SelectorValues: selectorValues(machine),
-				CanReattest:    false,
+				CanReattest:    config.CanReattest,
 			},
 		},
 	})
@@ -245,6 +259,11 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "failed to parse agent path template %q: %v", config.AgentPathTemplate, err)
 	}
+	if config.CanReattest {
+		if err := checkAgentPathTemplate(td, config.pathTmpl); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "agent path template %q cannot be used with can_reattest: %v", config.AgentPathTemplate, err)
+		}
+	}
 
 	if config.Audience == "" {
 		config.Audience = common.DefaultAudience
@@ -261,6 +280,37 @@ func (p *Plugin) buildConfig(core *configv1.CoreConfiguration, hclText string) (
 	)
 
 	return config, nil
+}
+
+// checkMachineAgentID requires that the last path segment of the agent ID is
+// the machine ID. Without the trust on first use check, a shared agent ID lets
+// one machine attest as another and get the identities that registration
+// entries give to it. Machine IDs are unique, so an agent ID that ends with
+// the machine ID belongs to one machine only, for every template.
+func checkMachineAgentID(id spiffeid.ID, machineID string) error {
+	path := id.Path()
+	if machineID == "" || path[strings.LastIndex(path, "/")+1:] != machineID {
+		return errors.New("the agent ID must end with the machine ID")
+	}
+	return nil
+}
+
+// checkAgentPathTemplate refuses at configuration a template that fails
+// checkMachineAgentID for a sample machine. Attest applies the check to every
+// machine, so a template that passes here can still be refused there.
+func checkAgentPathTemplate(td spiffeid.TrustDomain, tmpl *common.AgentPathTemplate) error {
+	machine := common.Machine{
+		ProjectName:    "project",
+		MachineName:    "machine",
+		MachineID:      "00000000-0000-0000-0000-000000000001",
+		Zone:           "zone",
+		ServiceAccount: "service-account",
+	}
+	id, err := common.MakeAgentID(td, tmpl, machine)
+	if err != nil {
+		return err
+	}
+	return checkMachineAgentID(id, machine.MachineID)
 }
 
 // checkIssuer refuses an issuer that the SDK validator would only refuse when

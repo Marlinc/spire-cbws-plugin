@@ -259,6 +259,11 @@ func TestAttestRejects(t *testing.T) {
 			message: "is not a machine in project",
 		},
 		{
+			name:    "no machine ID",
+			mutate:  func(c jwt.MapClaims) { delete(machineClaims(c), "machine_id") },
+			message: "not a machine identity token",
+		},
+		{
 			name: "project not allowed",
 			mutate: func(c jwt.MapClaims) {
 				machineClaims(c)["project"] = "projects/other-project"
@@ -313,6 +318,40 @@ func TestAttestRefusesSecondAttestation(t *testing.T) {
 	assert.Contains(t, err.Error(), "already been used")
 }
 
+func TestAttestReattest(t *testing.T) {
+	f := newFixture(t, `can_reattest = true`)
+	f.store.attested["spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID] = true
+
+	resp, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, f.validClaims()))
+	require.NoError(t, err)
+
+	attrs := resp.GetAgentAttributes()
+	require.NotNil(t, attrs)
+	assert.Equal(t, "spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID, attrs.SpiffeId)
+	assert.True(t, attrs.CanReattest)
+}
+
+// A template can pass the configuration check for its sample machine and
+// still give other machines a shared agent ID. Attest refuses those.
+func TestAttestReattestRefusesSharedAgentID(t *testing.T) {
+	f := newFixture(t, `can_reattest = true
+		agent_path_template = "/cbws_mit/{{ if eq .ProjectName \"project\" }}{{ .MachineID }}{{ else }}shared{{ end }}"`)
+
+	_, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, f.validClaims()))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must end with the machine ID")
+}
+
+func TestAttestReattestStillValidatesToken(t *testing.T) {
+	f := newFixture(t, `can_reattest = true`)
+	claims := f.validClaims()
+	cbwsClaims(claims)["service"] = "iam.cbws.cloud"
+
+	_, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, claims))
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
 func TestAttestMissingPayload(t *testing.T) {
 	f := newFixture(t, "")
 	_, err := f.attest(t, nil)
@@ -347,4 +386,30 @@ func TestConfigure(t *testing.T) {
 	assert.Equal(t, []string{"p", "q"}, config.projects)
 	assert.Equal(t, common.DefaultAudience, config.Audience)
 	assert.Equal(t, "https://accounts.cbws.cloud/", config.Issuer)
+	assert.False(t, config.CanReattest)
+}
+
+func TestConfigureReattestNeedsUniqueAgentID(t *testing.T) {
+	core := &configv1.CoreConfiguration{TrustDomain: "example.org"}
+
+	_, err := New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true
+		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must end with the machine ID")
+
+	_, err = New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true
+		agent_path_template = "/{{ .PluginName }}/{{ .MachineID }}/{{ .MachineName }}"`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must end with the machine ID")
+
+	_, err = New().buildConfig(core, `project_allow_list = ["p"]
+		agent_path_template = "/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineName }}"`)
+	require.NoError(t, err)
+
+	config, err := New().buildConfig(core, `project_allow_list = ["p"]
+		can_reattest = true`)
+	require.NoError(t, err)
+	assert.True(t, config.CanReattest)
 }
