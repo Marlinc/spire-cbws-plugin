@@ -51,6 +51,12 @@ type Config struct {
 	// Issuer is the iss claim to require. Its signing keys are found through
 	// its OIDC discovery document.
 	Issuer string `hcl:"issuer"`
+	// CanReattest lets an attested agent attest again with a new token, in
+	// place of renewing its SVID, and turns off the trust on first use check.
+	// Any process that can get a token from the metadata server can then
+	// attest as the machine, so enable it only on machines where unprivileged
+	// processes cannot reach the metadata server.
+	CanReattest bool `hcl:"can_reattest"`
 
 	trustDomain spiffeid.TrustDomain
 	projects    []string
@@ -86,7 +92,7 @@ func (p *Plugin) SetLogger(logger hclog.Logger) {
 
 // BrokerHostServices implements pluginsdk.NeedsHostServices. The AgentStore
 // host service is required to refuse a second attestation of the same agent
-// ID.
+// ID when can_reattest is off.
 func (p *Plugin) BrokerHostServices(broker pluginsdk.ServiceBroker) error {
 	if !broker.BrokerClient(&p.store) {
 		return status.Error(codes.Internal, "required AgentStore host service not available")
@@ -125,8 +131,10 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 		return status.Errorf(codes.Internal, "failed to create agent ID: %v", err)
 	}
 
-	if err := p.assessTOFU(stream.Context(), id.String()); err != nil {
-		return err
+	if !config.CanReattest {
+		if err := p.assessTOFU(stream.Context(), id.String()); err != nil {
+			return err
+		}
 	}
 
 	return stream.Send(&nodeattestorv1.AttestResponse{
@@ -134,7 +142,7 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 			AgentAttributes: &nodeattestorv1.AgentAttributes{
 				SpiffeId:       id.String(),
 				SelectorValues: selectorValues(machine),
-				CanReattest:    false,
+				CanReattest:    config.CanReattest,
 			},
 		},
 	})

@@ -27,9 +27,11 @@ validate tokens with the [CBWS SDK for Go](https://github.com/cbws/go-sdk).
    * `cbws.service` is `compute.cbws.cloud`.
    * `cbws.claims.machine` is a machine in `cbws.claims.project`.
    * The project is in `project_allow_list`.
-3. The server refuses an agent ID that is already attested (trust on first
-   use), the same as `gcp_iit`. An agent cannot re-attest. To attest a machine
-   again, evict its agent first.
+3. By default, the server refuses an agent ID that is already attested (trust
+   on first use), the same as `gcp_iit`. An agent cannot re-attest. To attest a
+   machine again, evict its agent first. With `can_reattest = true`, the server
+   skips this check and the agent re-attests with a new token in place of
+   renewing its SVID. See [Re-attestation](#re-attestation).
 
 The default agent ID is
 `spiffe://<trust-domain>/spire/agent/cbws_mit/<project>/<machine-id>`. It uses the
@@ -129,6 +131,8 @@ NodeAttestor "cbws_mit" {
 | `agent_path_template` | `/{{ .PluginName }}/{{ .ProjectName }}/{{ .MachineID }}` | A Go text/template for the agent ID path below `/spire/agent`. Fields: `PluginName`, `ProjectName`, `MachineName`, `MachineID`, `Zone`, `ServiceAccount`. |
 | `audience` | `spire-cbws-node-attestor` | The `aud` claim to require. It must be the same as on the agent. |
 | `issuer` | `https://accounts.cbws.cloud/` | The `iss` claim to require. The signing keys come from its OIDC discovery document. Must use HTTPS. |
+| `can_reattest` | `false` | Let agents re-attest with a new token, and turn off the trust on first use check. See [Re-attestation](#re-attestation). |
+
 ### Agent
 
 ```hcl
@@ -147,3 +151,26 @@ The agent always uses the metadata server at `169.254.169.254`.
 
 Use one audience for each SPIRE deployment, so a token for one server cannot
 be used on another.
+
+## Re-attestation
+
+With `can_reattest = true`, the server marks each agent as able to re-attest.
+The agent then gets a new token from the metadata server and attests again
+when its SVID is near expiry, in place of renewing it. An agent that is
+evicted, or that loses its data directory, also attests again without manual
+action. The agent configuration does not change.
+
+The server then does not check if the agent ID is already attested. Every
+attestation must still pass all the token checks above.
+
+Re-attestation removes the protection of trust on first use. Any process that
+gets a valid token for the machine can attest as that machine. Before you
+enable it, make sure of these items:
+
+* Only root on the machine can connect to the metadata server. Without this
+  guard, an unprivileged process can get a token and an agent SVID.
+* All machines in `project_allow_list` have the guard. The option applies to
+  every machine that the server attests.
+
+Use a short `agent_ttl` on the server with this option, so that the agent
+attests again often and a deleted or changed machine loses its identity soon.

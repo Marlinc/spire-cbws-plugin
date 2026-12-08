@@ -313,6 +313,29 @@ func TestAttestRefusesSecondAttestation(t *testing.T) {
 	assert.Contains(t, err.Error(), "already been used")
 }
 
+func TestAttestReattest(t *testing.T) {
+	f := newFixture(t, `can_reattest = true`)
+	f.store.attested["spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID] = true
+
+	resp, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, f.validClaims()))
+	require.NoError(t, err)
+
+	attrs := resp.GetAgentAttributes()
+	require.NotNil(t, attrs)
+	assert.Equal(t, "spiffe://example.org/spire/agent/cbws_mit/"+testProject+"/"+testMachineID, attrs.SpiffeId)
+	assert.True(t, attrs.CanReattest)
+}
+
+func TestAttestReattestStillValidatesToken(t *testing.T) {
+	f := newFixture(t, `can_reattest = true`)
+	claims := f.validClaims()
+	cbwsClaims(claims)["service"] = "iam.cbws.cloud"
+
+	_, err := f.attest(t, sign(t, jwt.SigningMethodRS256, f.key, claims))
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
 func TestAttestMissingPayload(t *testing.T) {
 	f := newFixture(t, "")
 	_, err := f.attest(t, nil)
@@ -347,4 +370,5 @@ func TestConfigure(t *testing.T) {
 	assert.Equal(t, []string{"p", "q"}, config.projects)
 	assert.Equal(t, common.DefaultAudience, config.Audience)
 	assert.Equal(t, "https://accounts.cbws.cloud/", config.Issuer)
+	assert.False(t, config.CanReattest)
 }
